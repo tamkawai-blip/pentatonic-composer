@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>五聲音階旋律創作應用 (Pentatonic Melody Composer)</title>
+<style>
+  body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    margin: 20px;
+    background-color: #f4f4f9;
+  }
+
+  .header {
+    margin-bottom: 20px;
+  }
+
+  .controls {
+    margin-bottom: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+  }
+
+  button {
+    font-size: 1.1rem;
+    padding: 12px 24px;
+    cursor: pointer;
+    border-radius: 8px;
+    border: none;
+    font-weight: bold;
+    color: white;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+    transition: transform 0.1s, background-color 0.2s;
+    touch-action: manipulation;
+  }
+
+  button:active {
+    transform: scale(0.95);
+  }
+
+  button#playBtn {
+    background-color: #4CAF50;
+  }
+
+  button#playBtn:disabled, button#recordBtn:disabled, button#clearBtn:disabled {
+    background-color: #9E9E9E !important;
+    cursor: not-allowed;
+  }
+
+  button#recordBtn {
+    background-color: #E91E63;
+  }
+
+  button#clearBtn {
+    background-color: #F44336;
+  }
+
+  .bpm-control {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #e0e0e0;
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-weight: bold;
+    font-size: 1.1rem;
+    color: #333;
+    user-select: none;
+  }
+
+  .bpm-control input[type="range"] {
+    cursor: pointer;
+    width: 130px;
+  }
+
+  .scroll-container {
+    overflow-x: auto;
+    background: white;
+    padding: 15px;
+    border-radius: 12px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+    -webkit-overflow-scrolling: touch; 
+  }
+
+  .grid {
+    display: grid;
+    /* 1 column for labels (60px), 16 columns for beats */
+    grid-template-columns: 60px repeat(16, minmax(60px, 1fr)); 
+    grid-template-rows: repeat(8, 60px);
+    gap: 4px;
+    min-width: max-content;
+  }
+
+  .label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.2rem;
+    font-weight: bold;
+    background-color: #e0e0e0;
+    color: #333;
+    border-radius: 8px;
+    user-select: none;
+  }
+
+  .cell {
+    background-color: #f0f0f0;
+    border: 2px solid #e0e0e0;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background-color 0.15s, border-color 0.15s;
+    touch-action: manipulation; 
+  }
+
+  .cell.active {
+    background-color: #4CAF50;
+    border-color: #388E3C;
+  }
+
+  /* Highlight column when playing */
+  .cell.playing {
+    border-color: #FFC107;
+    box-shadow: inset 0 0 10px rgba(255, 193, 7, 0.5);
+  }
+
+  .cell.active.playing {
+    background-color: #81C784; 
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h2>五聲音階旋律創作應用 (Melody Composer)</h2>
+  <p>在網格上點擊來加入音符（每拍上限一個音符）。調整速度後，可進行播放，或點擊「錄音並導出」下載你的音樂作品並提交到 Google Classroom 或 Padlet！</p>
+</div>
+
+<div class="controls">
+  <button id="playBtn">播放 (Play)</button>
+  <button id="recordBtn">錄音並導出 (Record & Export)</button>
+
+  <div class="bpm-control">
+    <label for="bpmSlider">速度: <span id="bpmVal">80</span> BPM</label>
+    <input type="range" id="bpmSlider" min="60" max="120" value="80" step="1">
+  </div>
+
+  <button id="clearBtn">全部清除 (Clear All)</button>
+</div>
+
+<div class="scroll-container">
+  <div class="grid" id="composerGrid">
+    <!-- Grid will be injected here by JavaScript -->
+  </div>
+</div>
+
+<script>
+  // C Major Pentatonic Scale: E5 down to C4
+  const notes = [
+    { name: 'E5', freq: 659.25 },
+    { name: 'D5', freq: 587.33 },
+    { name: 'C5', freq: 523.25 },
+    { name: 'A4', freq: 440.00 },
+    { name: 'G4', freq: 392.00 },
+    { name: 'E4', freq: 329.63 },
+    { name: 'D4', freq: 293.66 },
+    { name: 'C4', freq: 261.63 }
+  ];
+
+  const numBeats = 16;
+  let audioCtx = null;
+  let isPlaying = false;
+
+  // Recording variables
+  let isRecording = false;
+  let recDestination = null;
+  let mediaRecorder = null;
+  let recordedChunks = [];
+
+  const grid = document.getElementById('composerGrid');
+  const playBtn = document.getElementById('playBtn');
+  const recordBtn = document.getElementById('recordBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const bpmSlider = document.getElementById('bpmSlider');
+  const bpmVal = document.getElementById('bpmVal');
+
+  // Update BPM label when sliding
+  bpmSlider.addEventListener('input', () => {
+    bpmVal.textContent = bpmSlider.value;
+  });
+
+  // 1. Initialize the Grid
+  notes.forEach((note, rowIndex) => {
+    const label = document.createElement('div');
+    label.className = 'label';
+    label.textContent = note.name;
+    grid.appendChild(label);
+
+    for (let colIndex = 0; colIndex < numBeats; colIndex++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      cell.dataset.row = rowIndex;
+      cell.dataset.col = colIndex;
+      cell.dataset.freq = note.freq;
+
+      cell.addEventListener('click', () => {
+        if (isPlaying) return; // Prevent editing while playing
+
+        const isCurrentActive = cell.classList.contains('active');
+
+        // Monophonic limit: clear other active cells in the same beat (column)
+        document.querySelectorAll(`.cell[data-col="${colIndex}"].active`).forEach(activeCell => {
+          activeCell.classList.remove('active');
+        });
+
+        if (!isCurrentActive) {
+          cell.classList.add('active');
+          previewTone(note.freq);
+        }
+      });
+
+      grid.appendChild(cell);
+    }
+  });
+
+  // 2. Audio Setup & Preview Function
+  function initAudio() {
+    if (!audioCtx) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContext();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function previewTone(freq) {
+    initAudio();
+    const osc = audioCtx.createOscillator();
+    const gainNode = audioCtx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+
+    gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+
+    osc.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.3);
+  }
+
+  // 3. Clear Grid Function
+  clearBtn.addEventListener('click', () => {
+    if (isPlaying) return;
+    document.querySelectorAll('.cell.active').forEach(cell => {
+      cell.classList.remove('active');
+    });
+  });
+
+  // 4. Play and Record Core Sequence Logic
+  async function runSequence(shouldRecord = false) {
+    if (isPlaying) return;
+
+    initAudio();
+    isPlaying = true;
+    playBtn.disabled = true;
+    recordBtn.disabled = true;
+    clearBtn.disabled = true;
+
+    if (shouldRecord) {
+      recordBtn.textContent = "錄製中... (Recording)";
+      playBtn.textContent = "Playing...";
+      
+      // Setup direct context recording destination (ignores ambient classroom noise!)
+      recDestination = audioCtx.createMediaStreamDestination();
+      recordedChunks = [];
+
+      let options = {};
+      if (typeof MediaRecorder !== 'undefined') {
+        if (MediaRecorder.isTypeSupported('audio/webm')) {
+          options = { mimeType: 'audio/webm' };
+        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+          options = { mimeType: 'audio/mp4' };
+        }
+      }
+
+      try {
+        mediaRecorder = new MediaRecorder(recDestination.stream, options);
+      } catch (e) {
+        mediaRecorder = new MediaRecorder(recDestination.stream);
+      }
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunks.push(e.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        const mime = mediaRecorder.mimeType || 'audio/webm';
+        const blob = new Blob(recordedChunks, { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+        a.download = `my_melody_${Date.now()}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        
+        alert("錄音下載完成！請將此音檔上傳至 Google Classroom 或貼到 Padlet 提交作業。");
+      };
+
+      isRecording = true;
+      mediaRecorder.start();
+    } else {
+      playBtn.textContent = "播放中... (Playing)";
+    }
+
+    const currentBpm = parseInt(bpmSlider.value);
+    const beatDuration = 60 / currentBpm;
+    const startTime = audioCtx.currentTime + 0.1;
+
+    for (let col = 0; col < numBeats; col++) {
+      const timeForBeat = startTime + (col * beatDuration);
+      const activeCellsInBeat = document.querySelectorAll(`.cell.active[data-col="${col}"]`);
+
+      activeCellsInBeat.forEach(cell => {
+        const freq = parseFloat(cell.dataset.freq);
+        const osc = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+
+        osc.type = 'triangle';
+        osc.frequency.value = freq;
+
+        const volume = 0.2; 
+        gainNode.gain.setValueAtTime(0, timeForBeat);
+        gainNode.gain.linearRampToValueAtTime(volume, timeForBeat + 0.05); // Attack
+        gainNode.gain.exponentialRampToValueAtTime(0.001, timeForBeat + beatDuration - 0.05); // Decay
+
+        osc.connect(gainNode);
+        
+        // Output to headphones/speakers
+        gainNode.connect(audioCtx.destination);
+        // Simultaneously direct-record into the stream without capturing room mic noise
+        if (shouldRecord && recDestination) {
+          gainNode.connect(recDestination);
+        }
+
+        osc.start(timeForBeat);
+        osc.stop(timeForBeat + beatDuration);
+      });
+
+      // Schedule Visuals
+      const delayMs = (timeForBeat - audioCtx.currentTime) * 1000;
+      setTimeout(() => {
+        document.querySelectorAll('.cell.playing').forEach(c => c.classList.remove('playing'));
+        document.querySelectorAll(`.cell[data-col="${col}"]`).forEach(c => c.classList.add('playing'));
+      }, delayMs);
+    }
+
+    // Reset after sequence completes
+    const totalDurationMs = ((numBeats * beatDuration) + 0.1) * 1000;
+    setTimeout(() => {
+      document.querySelectorAll('.cell.playing').forEach(c => c.classList.remove('playing'));
+      
+      if (shouldRecord && mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+        isRecording = false;
+      }
+      
+      isPlaying = false;
+      playBtn.disabled = false;
+      recordBtn.disabled = false;
+      clearBtn.disabled = false;
+      playBtn.textContent = "播放 (Play)";
+      recordBtn.textContent = "錄音並導出 (Record & Export)";
+    }, totalDurationMs);
+  }
+
+  playBtn.addEventListener('click', () => runSequence(false));
+  recordBtn.addEventListener('click', () => runSequence(true));
+</script>
+</body>
+</html>
+
+
+</Immersive>
+
+
