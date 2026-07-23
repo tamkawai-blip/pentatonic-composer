@@ -49,8 +49,9 @@
     cursor: not-allowed;
   }
 
+  /* 亮藍色代表專業且快速的無損 WAV 導出 */
   button#recordBtn {
-    background-color: #E91E63;
+    background-color: #007BFF;
   }
 
   button#clearBtn {
@@ -134,12 +135,12 @@
 
 <div class="header">
   <h2>五聲音階旋律創作應用 (Melody Composer)</h2>
-  <p>在網格上點擊來加入音符（每拍上限一個音符）。調整速度後，可進行播放，或點擊「錄音並導出」下載你的音樂作品並提交到 Google Classroom 或 Padlet！</p>
+  <p>在網格上點擊來加入音符（每拍上限一個音符）。調整速度後，可進行播放。點擊「導出 WAV 音檔」可在一秒內生成並下載純淨無噪的旋律音檔，完美支援 iPad、iPhone 等所有裝置，方便提交至 Google Classroom 或 Padlet！</p>
 </div>
 
 <div class="controls">
   <button id="playBtn">播放 (Play)</button>
-  <button id="recordBtn">錄音並導出 (Record & Export)</button>
+  <button id="recordBtn">導出 WAV 音檔 (Export WAV)</button>
 
   <div class="bpm-control">
     <label for="bpmSlider">速度: <span id="bpmVal">80</span> BPM</label>
@@ -171,12 +172,6 @@
   const numBeats = 16;
   let audioCtx = null;
   let isPlaying = false;
-
-  // Recording variables
-  let isRecording = false;
-  let recDestination = null;
-  let mediaRecorder = null;
-  let recordedChunks = [];
 
   const grid = document.getElementById('composerGrid');
   const playBtn = document.getElementById('playBtn');
@@ -261,8 +256,8 @@
     });
   });
 
-  // 4. Play and Record Core Sequence Logic
-  async function runSequence(shouldRecord = false) {
+  // 4. Real-time playback sequence
+  async function runSequence() {
     if (isPlaying) return;
 
     initAudio();
@@ -270,57 +265,7 @@
     playBtn.disabled = true;
     recordBtn.disabled = true;
     clearBtn.disabled = true;
-
-    if (shouldRecord) {
-      recordBtn.textContent = "錄製中... (Recording)";
-      playBtn.textContent = "Playing...";
-      
-      // Setup direct context recording destination (ignores ambient classroom noise!)
-      recDestination = audioCtx.createMediaStreamDestination();
-      recordedChunks = [];
-
-      let options = {};
-      if (typeof MediaRecorder !== 'undefined') {
-        if (MediaRecorder.isTypeSupported('audio/webm')) {
-          options = { mimeType: 'audio/webm' };
-        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
-          options = { mimeType: 'audio/mp4' };
-        }
-      }
-
-      try {
-        mediaRecorder = new MediaRecorder(recDestination.stream, options);
-      } catch (e) {
-        mediaRecorder = new MediaRecorder(recDestination.stream);
-      }
-
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          recordedChunks.push(e.data);
-        }
-      };
-
-      mediaRecorder.onstop = () => {
-        const mime = mediaRecorder.mimeType || 'audio/webm';
-        const blob = new Blob(recordedChunks, { type: mime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-        a.download = `my_melody_${Date.now()}.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        
-        alert("錄音下載完成！請將此音檔上傳至 Google Classroom 或貼到 Padlet 提交作業。");
-      };
-
-      isRecording = true;
-      mediaRecorder.start();
-    } else {
-      playBtn.textContent = "播放中... (Playing)";
-    }
+    playBtn.textContent = "播放中... (Playing)";
 
     const currentBpm = parseInt(bpmSlider.value);
     const beatDuration = 60 / currentBpm;
@@ -344,13 +289,7 @@
         gainNode.gain.exponentialRampToValueAtTime(0.001, timeForBeat + beatDuration - 0.05); // Decay
 
         osc.connect(gainNode);
-        
-        // Output to headphones/speakers
         gainNode.connect(audioCtx.destination);
-        // Simultaneously direct-record into the stream without capturing room mic noise
-        if (shouldRecord && recDestination) {
-          gainNode.connect(recDestination);
-        }
 
         osc.start(timeForBeat);
         osc.stop(timeForBeat + beatDuration);
@@ -368,28 +307,148 @@
     const totalDurationMs = ((numBeats * beatDuration) + 0.1) * 1000;
     setTimeout(() => {
       document.querySelectorAll('.cell.playing').forEach(c => c.classList.remove('playing'));
-      
-      if (shouldRecord && mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop();
-        isRecording = false;
-      }
-      
       isPlaying = false;
       playBtn.disabled = false;
       recordBtn.disabled = false;
       clearBtn.disabled = false;
       playBtn.textContent = "播放 (Play)";
-      recordBtn.textContent = "錄音並導出 (Record & Export)";
     }, totalDurationMs);
   }
 
-  playBtn.addEventListener('click', () => runSequence(false));
-  recordBtn.addEventListener('click', () => runSequence(true));
+  // 5. Offline WAV Rendering Logic (極速數位合成、100% 免麥克風權限、iPad iOS 完美相容)
+  async function exportToWav() {
+    if (isPlaying) return;
+
+    const currentBpm = parseInt(bpmSlider.value);
+    const beatDuration = 60 / currentBpm;
+    const totalDuration = numBeats * beatDuration;
+    const tailDuration = 0.5; // 留白半秒，讓最後一個音階自然漸弱
+    const sampleRate = 44100;
+    const renderLength = Math.ceil((totalDuration + tailDuration) * sampleRate);
+
+    recordBtn.disabled = true;
+    playBtn.disabled = true;
+    clearBtn.disabled = true;
+    recordBtn.textContent = "導出中... (Exporting)";
+
+    try {
+      // 建立離線渲染上下文
+      const OfflineAudioContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const offlineCtx = new OfflineAudioContext(1, renderLength, sampleRate);
+
+      // 在離線上下文中排程所有音階節拍
+      for (let col = 0; col < numBeats; col++) {
+        const timeForBeat = col * beatDuration;
+        const activeCellsInBeat = document.querySelectorAll(`.cell.active[data-col="${col}"]`);
+
+        activeCellsInBeat.forEach(cell => {
+          const freq = parseFloat(cell.dataset.freq);
+          const osc = offlineCtx.createOscillator();
+          const gainNode = offlineCtx.createGain();
+
+          osc.type = 'triangle';
+          osc.frequency.value = freq;
+
+          const volume = 0.2; 
+          gainNode.gain.setValueAtTime(0, timeForBeat);
+          gainNode.gain.linearRampToValueAtTime(volume, timeForBeat + 0.05); // Attack
+          gainNode.gain.exponentialRampToValueAtTime(0.001, timeForBeat + beatDuration - 0.05); // Decay
+
+          osc.connect(gainNode);
+          gainNode.connect(offlineCtx.destination);
+
+          osc.start(timeForBeat);
+          osc.stop(timeForBeat + beatDuration);
+        });
+      }
+
+      // 開始離線數位合成
+      const renderedBuffer = await offlineCtx.startRendering();
+      
+      // 將 AudioBuffer 轉換為通用 WAV 二進位資料
+      const wavBlob = bufferToWav(renderedBuffer);
+      
+      // 下載音訊檔
+      const url = URL.createObjectURL(wavBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `my_melody_${Date.now()}.wav`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      alert("🎉 導出下載完成！\n這是一個標準的 WAV 音訊格式，100% 支援 iPad、iPhone 及 Android 手機，可直接完美上傳到 Google Classroom 及 Padlet 中點擊播放！");
+
+    } catch (error) {
+      console.error("WAV Export failed:", error);
+      alert("導出音檔時發生錯誤，請重試！");
+    } finally {
+      recordBtn.disabled = false;
+      playBtn.disabled = false;
+      clearBtn.disabled = false;
+      recordBtn.textContent = "導出 WAV 音檔 (Export WAV)";
+    }
+  }
+
+  // 純 JS 高相容性 WAV 轉換函式 (自動生成 44-Byte 標準 WAV 檔頭)
+  function bufferToWav(abuffer) {
+    var numOfChan = abuffer.numberOfChannels,
+        length = abuffer.length * numOfChan * 2 + 44,
+        buffer = new ArrayBuffer(length),
+        view = new DataView(buffer),
+        channels = [], i, sample,
+        pos = 0;
+
+    function setUint16(data) {
+      view.setUint16(pos, data, true);
+      pos += 2;
+    }
+
+    function setUint32(data) {
+      view.setUint32(pos, data, true);
+      pos += 4;
+    }
+
+    // 寫入 RIFF 格式標頭
+    setUint32(0x46464952); // "RIFF"
+    setUint32(length - 8); // 檔案總長度 - 8
+    setUint32(0x45564157); // "WAVE"
+
+    setUint32(0x20746d66); // "fmt " 區塊
+    setUint32(16);         // 區塊長度 = 16
+    setUint16(1);          // 音訊格式：未壓縮的 PCM (1)
+    setUint16(numOfChan);  // 聲道數
+    setUint32(abuffer.sampleRate); // 取樣率
+    setUint32(abuffer.sampleRate * 2 * numOfChan); // 傳輸速率
+    setUint16(numOfChan * 2);                      // 區塊對齊
+    setUint16(16);                                 // 每個取樣佔 16 bit
+
+    setUint32(0x61746164); // "data" 區塊
+    setUint32(length - pos - 4); // 聲音數據區塊長度
+
+    // 獲取各個聲道的 PCM 數據
+    for (i = 0; i < abuffer.numberOfChannels; i++) {
+      channels.push(abuffer.getChannelData(i));
+    }
+
+    // 交錯寫入聲道取樣 (將 32位 Float 限幅並轉換為 16位 有符號整數)
+    const totalSamples = abuffer.length;
+    for (let offset = 0; offset < totalSamples; offset++) {
+      for (let i = 0; i < numOfChan; i++) {
+        sample = channels[i][offset];
+        sample = Math.max(-1, Math.min(1, sample)); // 限幅防破音
+        sample = sample < 0 ? sample * 32768 : sample * 32767; // 轉為 16-bit
+        view.setInt16(pos, sample, true);
+        pos += 2;
+      }
+    }
+
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  playBtn.addEventListener('click', runSequence);
+  recordBtn.addEventListener('click', exportToWav);
 </script>
 </body>
 </html>
-
-
-</Immersive>
-
-
